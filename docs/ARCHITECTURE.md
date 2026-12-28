@@ -67,7 +67,8 @@ able to touch the host, and *see* what it tries to do.
   and for Office files every ZIP part, OLE stream, OLE package and macro's
   source (`guest/unpack.py`, bounded; written to a tmpfs so the autopsy
   only ever sees what the document left). The autopsy VM scans dropped
-  files too (selftest: a dropped EICAR file must be named). Severity from
+  files too (selftest: a dropped EICAR file must be named, by our own rule
+  in `guest/airlock.yar`). Severity from
   the rule's score (>=75 high, decisive; 60-74 medium); technique rules
   (`SUSP_`, `INDICATOR_`, `GEN_`, ...) are capped at medium. The larger
   "extended" package was tried and rejected: it named a criminal group

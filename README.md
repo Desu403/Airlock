@@ -75,7 +75,9 @@ counts:
 
 In normal use the score is higher, because airlock also checks every file
 against 1.16 million known-malware fingerprints and every link against
-URLhaus's list of active malware sites, all offline. The weak spot is
+URLhaus's list of active malware sites, all offline. Those two lists need a
+free key from [abuse.ch](https://auth.abuse.ch), which you add once in the
+Updates panel. The weak spot is
 obfuscated scripts that do nothing until a real user is watching. More on
 that below.
 
@@ -154,15 +156,14 @@ every day. Once a month I:
    can see whether it got better or worse
 
 Between releases airlock updates its malware data by itself every day:
-ClamAV signatures, the fingerprint list and the malware-site list.
+ClamAV signatures and, with a free abuse.ch key, the fingerprint list and
+the malware-site list. New versions of airlock install from inside the app,
+signed with a key only I hold.
 
 ## Roadmap
 
 Next:
 
-- **Updates inside the app.** airlock downloads and installs new versions
-  itself from GitHub Releases, signed with a key only I hold, so you never
-  have to fetch a new AppImage or installer by hand.
 - **Small detection updates.** Split the VM into a big base (the readers,
   which rarely change) and a small airlock layer (the checks and rules,
   a few MB), so a detection fix is a quick download instead of a rebuild.

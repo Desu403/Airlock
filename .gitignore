@@ -7,3 +7,4 @@ app/gen/
 app/bundle-stage/
 app/bundle-stage-win/
 dist/
+__pycache__/

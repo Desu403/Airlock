@@ -106,6 +106,12 @@ how updates happen:
 - **Don't check**: airlock never contacts update servers on its own (the
   malware lists are not refreshed either). Check now still works.
 
+The lists of known malware and malware sites come from abuse.ch, which
+asks for a free personal key since October 2026. Get one at
+https://auth.abuse.ch and save it in the **Updates** panel (or put it in
+`~/.config/airlock/abuse-ch.key`). Without a key those two lists are not
+refreshed; the behaviour checks, YARA and ClamAV work as usual.
+
 Every download is verified before anything is built, on every daily check
 (not only when a version changes): kernels against kernel.org's signed
 checksum list (signed by kernel.org's checksum autosigner; the key ships

@@ -1414,6 +1414,35 @@ async fn refresh_data(force: bool) -> R<serde_json::Value> {
     .await
 }
 
+/// Is an abuse.ch key saved? (The key itself never goes to the window.)
+#[tauri::command]
+fn lists_key_saved() -> bool {
+    airlock_core::feeds::auth_key().is_some()
+}
+
+/// Saves the user's abuse.ch key and fetches the two lists with it, so a
+/// wrong key shows right away. A key that is refused is not kept. Empty: remove.
+#[tauri::command]
+async fn lists_key_set(key: String) -> R<Vec<String>> {
+    blocking(move || {
+        use airlock_core::feeds;
+        let old = feeds::auth_key().unwrap_or_default();
+        feeds::set_auth_key(&key).map_err(err)?;
+        if key.trim().is_empty() {
+            return Ok(vec!["The key was removed. The lists you have stay, but get no new entries.".into()]);
+        }
+        let dir = airlock_core::vm::Assets::locate().map_err(err)?.rootfs.parent().map(PathBuf::from).ok_or("no viewer folder")?;
+        feeds::refresh_lists(&dir).map_err(|e| {
+            if e.to_string().contains("does not accept") {
+                let _ = feeds::set_auth_key(&old);
+                return "abuse.ch does not accept this key; it was not saved".to_string();
+            }
+            err(e)
+        })
+    })
+    .await
+}
+
 /// A newer airlock on GitHub Releases (latest.json, signed with the
 /// project's key; tauri-plugin-updater refuses anything else).
 #[tauri::command]
@@ -1574,6 +1603,8 @@ fn main() {
             run_update,
             app_update_check,
             refresh_data,
+            lists_key_saved,
+            lists_key_set,
             log_line,
             app_update_install,
             restart_app,

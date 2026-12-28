@@ -182,7 +182,9 @@ fi
 # Known-malware fingerprints (MalwareBazaar): refreshed with every daily
 # check, next to the VM image; a failed download keeps the current list.
 if [ "$MODE" = status ] || [ "$MODE" = update ]; then
-    sh scripts/known-malware.sh "$(dirname "$ROOTFS")" auto >/dev/null 2>&1 || true
+    # In the background: the full list takes minutes, and the app waits for
+    # this script's answer.
+    sh scripts/known-malware.sh "$(dirname "$ROOTFS")" auto </dev/null >/dev/null 2>&1 &
     sh scripts/clamav-db.sh "$(dirname "$ROOTFS")" >/dev/null 2>&1 || true
 fi
 

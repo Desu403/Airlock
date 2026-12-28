@@ -38,13 +38,13 @@ fakeroot_sh $B/guestroot '
     install -D -m 0644 -o 0 -g 0 /src/guest/unpack.py /usr/lib/airlock/unpack.py
     install -D -m 0644 -o 0 -g 0 /src/guest/code_render.py /usr/lib/airlock/code_render.py
     install -D -m 0644 -o 0 -g 0 /src/guest/email_render.py /usr/lib/airlock/email_render.py
-    # Known-malware signatures (YARA-Forge rule package), compiled once here.
+    # Known-malware signatures (YARA-Forge rule package and our own few), compiled once here.
     '"$NOTE"' "@@sub rules"
     mkdir /tmp/rules && unzip -q /src/'"$RULES_ZIP"' -d /tmp/rules
     set -- /tmp/rules/packages/*/*.yar
-    python3 -I /src/guest/yara_meta.py "$@" > /usr/lib/airlock/yara-meta.tsv
+    python3 -I /src/guest/yara_meta.py /src/guest/airlock.yar "$@" > /usr/lib/airlock/yara-meta.tsv
     '"$NOTE"' "@@rules $(grep -c . /usr/lib/airlock/yara-meta.tsv) $#"
-    yarac -w "$@" /usr/lib/airlock/rules.yarc
+    yarac -w airlock:/src/guest/airlock.yar "$@" /usr/lib/airlock/rules.yarc
     chmod 0644 /usr/lib/airlock/yara-meta.tsv /usr/lib/airlock/rules.yarc
     echo "rules $(basename '"$RULES_ZIP"' .zip) $(grep -c . /usr/lib/airlock/yara-meta.tsv)" > /src/'"$B"'/rootfs.rules.tmp
     rm -rf /tmp/rules

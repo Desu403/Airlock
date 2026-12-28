@@ -11,6 +11,7 @@ cd "$(dirname "$0")/.."
 IMG=$(realpath "${1:-dist/airlock-$(sed -n 's/^  "version": "\(.*\)",/\1/p' app/tauri.conf.json)-x86_64.AppImage}")
 H=${LIFECYCLE_HOME:-$PWD/build/lifecycle-home}
 rm -rf "$H"; mkdir -p "$H"
+REAL_CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}
 export HOME=$H XDG_CONFIG_HOME=$H/.config XDG_DATA_HOME=$H/.local/share XDG_STATE_HOME=$H/.local/state XDG_CACHE_HOME=$H/.cache
 LIB=$H/.local/lib/airlock
 fail=0
@@ -29,6 +30,14 @@ CLI=$APP/usr/lib/airlock/bin/airlock
 # test install with the cached database (only "changed?" requests go out).
 if [ -f build/clamav/main.cvd ]; then mkdir -p "$LIB/clamav" && cp build/clamav/*.cvd "$LIB/clamav/"; fi
 
+# abuse.ch's lists need a personal key: use the developer's, if there is one.
+LISTS="known-malware.bin urlhaus.txt"
+if [ -f "$REAL_CONFIG/airlock/abuse-ch.key" ]; then
+    install -D -m 600 "$REAL_CONFIG/airlock/abuse-ch.key" "$XDG_CONFIG_HOME/airlock/abuse-ch.key"
+else
+    LISTS=""; echo "skip the malware lists (no abuse.ch key)"
+fi
+
 echo "== first-time setup (build) =="
 start=$(date +%s)
 if AIRLOCK_LIB=$LIB AIRLOCK_SINKHOLE=$APP/usr/lib/airlock/bin/sinkhole sh "$KIT/scripts/setup.sh" build > "$H/setup.log" 2>&1; then
@@ -36,7 +45,7 @@ if AIRLOCK_LIB=$LIB AIRLOCK_SINKHOLE=$APP/usr/lib/airlock/bin/sinkhole sh "$KIT/
 else
     bad "setup failed: $(tail -3 "$H/setup.log")"
 fi
-for f in rootfs.ext4 vmlinux firecracker sinkhole known-malware.bin urlhaus.txt clamav.ext4; do [ -f "$LIB/$f" ] || bad "missing $f after setup"; done
+for f in rootfs.ext4 vmlinux firecracker sinkhole $LISTS clamav.ext4; do [ -f "$LIB/$f" ] || bad "missing $f after setup"; done
 mb=$(size "$H/.local/lib/airlock")
 echo "     disk after setup: ${mb} MB (viewer $(size "$LIB/rootfs.ext4") MB, kit $(size "$LIB/kit") MB)"
 [ "$mb" -lt 3000 ] && ok "setup leaves under 3 GB" || bad "setup leaves ${mb} MB"

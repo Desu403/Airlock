@@ -2,6 +2,9 @@
 //! the same three feeds as scripts/known-malware.sh and scripts/clamav-db.sh,
 //! in Rust so Windows (which has none of those tools) gets them too.
 //!
+//! abuse.ch (the first two) wants a free personal key for its downloads since
+//! October 2026: see `auth_key`. Without one those two lists are skipped.
+//!
 //!  * known-malware.bin: MalwareBazaar's SHA-256 list (abuse.ch), sorted
 //!    32-byte records; the full list every 3 days, the last hours' additions
 //!    in between. known-malware.info: "updated <unix time> count <n>".
@@ -17,16 +20,17 @@
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const BAZAAR_FULL: &str = "https://bazaar.abuse.ch/export/txt/sha256/full/";
-const BAZAAR_RECENT: &str = "https://bazaar.abuse.ch/export/txt/sha256/recent/";
-const URLHAUS: &str = "https://urlhaus.abuse.ch/downloads/text_online/";
+// The user's key goes between the two parts.
+const BAZAAR: (&str, &str) = ("https://mb-api.abuse.ch/v2/files/exports/", "/sha256_");
+const URLHAUS: (&str, &str) = ("https://urlhaus-api.abuse.ch/v2/files/exports/", "/urls_online.txt");
 const CLAMAV: &str = "https://database.clamav.net";
 /// ClamAV's mirror serves clients that say they are ClamAV.
 const CLAMAV_UA: &str = "ClamAV/1.4.6 (OS: windows, ARCH: x86_64, CPU: x86_64; airlock)";
 const FULL_EVERY: u64 = 3 * 86400;
+const URLHAUS_EVERY: u64 = 12 * 3600;
 const CLAMAV_EVERY: u64 = 12 * 3600;
 
 fn now() -> u64 {
@@ -49,6 +53,95 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     fs::write(&tmp, data)?;
     fs::rename(&tmp, path)?;
     Ok(())
+}
+
+/// Where the user's abuse.ch key is kept, on this computer only:
+/// ~/.config/airlock/abuse-ch.key (scripts/known-malware.sh reads the same
+/// file), on Windows %APPDATA%\airlock\abuse-ch.key.
+pub fn key_path() -> Option<PathBuf> {
+    let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let base = if cfg!(windows) { var("APPDATA") } else { var("XDG_CONFIG_HOME").or_else(|| Some(var("HOME")?.join(".config"))) };
+    Some(base?.join("airlock").join("abuse-ch.key"))
+}
+
+/// Letters and digits only: the key becomes part of a web address.
+fn valid_key(k: &str) -> bool {
+    (16..=128).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+pub fn auth_key() -> Option<String> {
+    let k = fs::read_to_string(key_path()?).ok()?.trim().to_string();
+    valid_key(&k).then_some(k)
+}
+
+/// Saves the key, readable by the user only. An empty one removes it.
+pub fn set_auth_key(key: &str) -> Result<()> {
+    let path = key_path().context("no settings folder")?;
+    let key = key.trim();
+    if key.is_empty() {
+        return match fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        };
+    }
+    if !valid_key(key) {
+        bail!("that does not look like an abuse.ch key (letters and digits only)");
+    }
+    fs::create_dir_all(path.parent().unwrap())?;
+    let tmp = path.with_extension("key.new");
+    let _ = fs::remove_file(&tmp);
+    let mut o = fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    std::io::Write::write_all(&mut o.open(&tmp)?, format!("{key}\n").as_bytes())?;
+    fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+/// Downloads one of abuse.ch's lists. The address contains the key, and
+/// ureq's errors contain the address: they are never passed on.
+fn abuse_ch(url: (&str, &str), file: &str, limit: u64) -> Result<Vec<u8>> {
+    let Some(key) = auth_key() else {
+        bail!("abuse.ch needs a free key for its lists (add one in the Updates panel)");
+    };
+    let url = format!("{}{key}{}{file}", url.0, url.1);
+    let mut data = Vec::new();
+    // Their server cuts a download off after 30 seconds, too soon for the
+    // full list: continue where it stopped, as long as more keeps coming.
+    for _ in 0..40 {
+        let have = data.len();
+        let mut req = agent().get(&url);
+        if have > 0 {
+            req = req.set("Range", &format!("bytes={have}-"));
+        }
+        let r = match req.call() {
+            Ok(r) => r,
+            Err(ureq::Error::Status(401 | 403, _)) => bail!("abuse.ch does not accept the saved key"),
+            Err(ureq::Error::Status(429, _)) => bail!("abuse.ch allows no more downloads for now; airlock tries again later"),
+            Err(ureq::Error::Status(code, _)) => bail!("abuse.ch answered with error {code}"),
+            Err(ureq::Error::Transport(t)) => bail!("could not reach abuse.ch ({})", t.kind()),
+        };
+        if have > 0 && r.status() != 206 {
+            data.clear(); // sent from the start again
+        }
+        // What arrived before a cut-off stays in `data`.
+        let done = r.into_reader().take(limit.saturating_sub(data.len() as u64)).read_to_end(&mut data).is_ok();
+        if done {
+            return Ok(data);
+        }
+        if data.len() <= have {
+            break;
+        }
+    }
+    bail!("the download from abuse.ch keeps breaking off")
+}
+
+/// Only the two abuse.ch lists (after the user saved a key).
+pub fn refresh_lists(dir: &Path) -> Result<Vec<String>> {
+    // The smaller one first: a wrong key shows at once.
+    let sites = urlhaus(dir)?;
+    Ok(vec![known_malware(dir)?, sites])
 }
 
 /// Everything due, each step on its own (one failing does not stop the
@@ -88,10 +181,20 @@ pub fn known_malware(dir: &Path) -> Result<String> {
     let bin = dir.join("known-malware.bin");
     let info = dir.join("known-malware.info");
     let updated: u64 = fs::read_to_string(&info).ok().and_then(|s| s.split_whitespace().nth(1)?.parse().ok()).unwrap_or(0);
-    let full = !bin.exists() || now().saturating_sub(updated) > FULL_EVERY;
+    let mut full = !bin.exists() || now().saturating_sub(updated) > FULL_EVERY;
     let mut set: std::collections::BTreeSet<[u8; 32]> = Default::default();
+    let mut zip = Vec::new();
     if full {
-        let zip = read_all(agent().get(BAZAAR_FULL).call()?, 512 << 20)?;
+        match abuse_ch(BAZAAR, "full.txt.zip", 512 << 20) {
+            Ok(z) => zip = z,
+            // The additions of the last 48 hours keep the current list fresh
+            // (or start one) until the next try: its date stays, or is 0
+            // while the full list never came, so that is soon.
+            Err(_) if auth_key().is_some() => full = false,
+            Err(e) => return Err(e),
+        }
+    }
+    if full {
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(zip)).context("MalwareBazaar's list is not a zip")?;
         if z.len() != 1 {
             bail!("MalwareBazaar's zip has {} files, expected 1", z.len());
@@ -103,7 +206,7 @@ pub fn known_malware(dir: &Path) -> Result<String> {
             bail!("the full list has only {} entries; keeping the current one", set.len());
         }
     } else {
-        let text = read_all(agent().get(BAZAAR_RECENT).call()?, 64 << 20)?;
+        let text = abuse_ch(BAZAAR, "recent.txt", 64 << 20)?;
         set.extend(sha256s(&text.to_ascii_lowercase()));
         let old = fs::read(&bin).unwrap_or_default();
         set.extend(old.chunks_exact(32).map(|c| <[u8; 32]>::try_from(c).unwrap()));
@@ -111,13 +214,18 @@ pub fn known_malware(dir: &Path) -> Result<String> {
     let data: Vec<u8> = set.iter().flatten().copied().collect();
     write_atomic(&bin, &data)?;
     // A merge keeps the full list's date (the next full refresh is due from it).
-    let stamp = if full || updated == 0 { now() } else { updated };
+    let stamp = if full { now() } else { updated };
     write_atomic(&info, format!("updated {stamp} count {}\n", set.len()).as_bytes())?;
-    Ok(format!("known malware: {} fingerprints ({})", set.len(), if full { "full list" } else { "recent additions" }))
+    Ok(format!("known malware: {} fingerprints ({})", set.len(), if full { "full list" } else if updated == 0 { "newest only, the full list is still to come" } else { "recent additions" }))
 }
 
 pub fn urlhaus(dir: &Path) -> Result<String> {
-    let text = read_all(agent().get(URLHAUS).call()?, 64 << 20)?;
+    // About 40 MB, and abuse.ch limits how much one key may download.
+    let age = fs::metadata(dir.join("urlhaus.txt")).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    if age.is_some_and(|a| a.as_secs() < URLHAUS_EVERY) {
+        return Ok("malware sites: refreshed less than 12 hours ago".into());
+    }
+    let text = abuse_ch(URLHAUS, "", 256 << 20)?;
     let text = String::from_utf8_lossy(&text);
     let mut urls: Vec<&str> = text.lines().map(str::trim).filter(|l| l.starts_with("http://") || l.starts_with("https://")).collect();
     urls.sort_unstable();
@@ -224,4 +332,17 @@ fn pack_sqfs(db: &Path, image: &Path) -> Result<()> {
     drop(out);
     fs::rename(&tmp, image)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys() {
+        assert!(valid_key("0123456789abcdef0123456789abcdef0123456789abcdef"));
+        for bad in ["", "short", "0123456789abcdef/../x", "0123456789abcdef 0", "0123456789abcdef\nurl"] {
+            assert!(!valid_key(bad), "{bad:?}");
+        }
+    }
 }

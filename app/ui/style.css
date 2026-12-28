@@ -881,3 +881,9 @@ button.check.failed:hover:not(:disabled) { color: var(--med); }
 
 /* App update download */
 #app-update-bar { width: 100%; height: 6px; margin: 4px 0; accent-color: var(--seal); }
+
+/* Text fields in the side panel (the abuse.ch key). */
+#panel .row input[type="password"] {
+  flex: 1; min-width: 0; padding: 6px 10px; font: inherit; font-size: 13px;
+  color: inherit; background: transparent; border: 1px solid var(--muted); border-radius: 6px;
+}

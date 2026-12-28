@@ -95,20 +95,52 @@ pub fn malware_urls(texts: &[&str]) -> Vec<String> {
         return Vec::new();
     }
     let Some(dir) = crate::vm::Assets::locate().ok().and_then(|a| a.rootfs.parent().map(|p| p.to_path_buf())) else { return Vec::new() };
-    let Ok(list) = std::fs::read_to_string(dir.join("urlhaus.txt")) else { return Vec::new() };
-    let urls: std::collections::HashSet<String> = list.lines().filter_map(normalize).collect();
-    let ip_hosts: std::collections::HashSet<String> = urls.iter().map(|u| host_part(u).to_string()).filter(|h| is_ip_host(h)).collect();
-    let mut out = Vec::new();
+    find_listed(&dir.join("urlhaus.txt"), texts)
+}
+
+/// The list is large (39 MB, 378,000 addresses in December 2026), a document
+/// has a few addresses: read the list line by line and compare with those.
+fn find_listed(list: &std::path::Path, texts: &[&str]) -> Vec<String> {
+    use std::io::BufRead;
+    let mut found: Vec<(String, bool)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for t in texts {
-        for (i, _) in t.match_indices("http") {
+        // An address starts with http(s) in any case, as in normalize().
+        for (i, _) in t.to_ascii_lowercase().match_indices("http") {
             let token: String = t[i..].chars().take_while(|c| !c.is_whitespace()).collect();
-            let Some(n) = normalize(&token) else { continue };
-            if (urls.contains(&n) || ip_hosts.contains(host_part(&n))) && !out.contains(&n) {
-                out.push(n);
+            if let Some(n) = normalize(&token).filter(|n| seen.insert(n.clone())) {
+                found.push((n, false));
             }
         }
     }
-    out
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let mut by_url: std::collections::HashMap<String, usize> = Default::default();
+    let mut by_ip: std::collections::HashMap<String, Vec<usize>> = Default::default();
+    for (i, (n, _)) in found.iter().enumerate() {
+        by_url.insert(n.clone(), i);
+        if is_ip_host(host_part(n)) {
+            by_ip.entry(host_part(n).to_string()).or_default().push(i);
+        }
+    }
+    let Ok(f) = std::fs::File::open(list) else { return Vec::new() };
+    let mut r = std::io::BufReader::with_capacity(1 << 20, f);
+    let mut line = Vec::new();
+    while r.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+        if let Some(n) = std::str::from_utf8(&line).ok().and_then(normalize) {
+            if let Some(&i) = by_url.get(&n) {
+                found[i].1 = true;
+            }
+            if !by_ip.is_empty() && is_ip_host(host_part(&n)) {
+                for &i in by_ip.get(host_part(&n)).into_iter().flatten() {
+                    found[i].1 = true;
+                }
+            }
+        }
+        line.clear();
+    }
+    found.into_iter().filter(|(_, listed)| *listed).map(|(n, _)| n).collect()
 }
 
 #[cfg(test)]
@@ -132,5 +164,35 @@ mod tests {
         assert_eq!(normalize("HTTP://Example.COM/a/").as_deref(), Some("http://example.com/a"));
         assert_eq!(normalize("ftp://x").as_deref(), None);
         assert!(is_ip_host("185.228.72.128") && is_ip_host("59.96.137.253:48155") && !is_ip_host("example.com"));
+    }
+    #[test]
+    fn listed_addresses() {
+        let list = std::env::temp_dir().join(format!("airlock-urls-{}.txt", std::process::id()));
+        std::fs::write(&list, "http://59.96.137.253:48155/i\nhttps://raw.githubusercontent.com/Bad/repo/main/x.exe\nhttps://evil.example/\n").unwrap();
+        let hit = |t: &str| find_listed(&list, &[t]);
+        // A named host: only the listed address itself, not its neighbours.
+        assert_eq!(hit("see https://RAW.githubusercontent.com/Bad/repo/main/x.exe)").len(), 1);
+        assert_eq!(hit("HTTPS://evil.example").len(), 1);
+        for fine in ["https://raw.githubusercontent.com/good/repo/main/x.exe", "https://raw.githubusercontent.com/", "https://raw.githubusercontent.com/bad/repo/main/x.exe", "https://evil.example/other", "no address", "ftp://evil.example"] {
+            assert!(hit(fine).is_empty(), "{fine}");
+        }
+        // A bare IP address: everything on it (that port), once each.
+        assert_eq!(hit("http://59.96.137.253:48155/other http://59.96.137.253:48155/other"), ["http://59.96.137.253:48155/other"]);
+        assert!(hit("http://59.96.137.254:48155/i").is_empty());
+        std::fs::remove_file(&list).unwrap();
+        assert!(hit("https://evil.example").is_empty());
+    }
+    /// cargo test --release big_list -- --ignored --nocapture  (AIRLOCK_URL_LIST=file)
+    #[test]
+    #[ignore]
+    fn big_list() {
+        let list = PathBuf::from(std::env::var_os("AIRLOCK_URL_LIST").unwrap());
+        let text = std::fs::read_to_string(&list).unwrap();
+        let some: Vec<&str> = text.lines().step_by(20_000).collect();
+        let t = std::time::Instant::now();
+        let n = find_listed(&list, &some).len();
+        println!("{n} of {} listed addresses found in {:?}", some.len(), t.elapsed());
+        assert_eq!(n, some.len());
+        assert!(find_listed(&list, &["https://github.com/ https://raw.githubusercontent.com/python/cpython/main/README.rst https://drive.google.com/"]).is_empty());
     }
 }

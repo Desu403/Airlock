@@ -1173,6 +1173,48 @@ function askToast(app, st) {
 
 function hideToast() { $("toast").hidden = true; }
 
+// abuse.ch gives out its two lists only with a free personal key.
+const listsKey = { saved: null, busy: false, msg: "" };
+function listsKeyNodes(body) {
+  const again = () => { if ($("panel-title").textContent === "Updates" && !$("panel").hidden) renderUpdates(body); };
+  if (listsKey.saved === null) {
+    invoke("lists_key_saved").then((s) => { listsKey.saved = s; again(); }).catch(() => {});
+    return [];
+  }
+  const nodes = [
+    el("h3", "set-head", "Known-malware lists"),
+    el("p", "note", listsKey.saved
+      ? "Your abuse.ch key is saved on this computer. The lists of known malware and malware sites are refreshed every day."
+      : "The lists of known malware and malware sites come from abuse.ch, which asks for a free personal key. Without one they are not refreshed; everything else works. Get a key at https://auth.abuse.ch and paste it here. It stays on this computer and is sent only to abuse.ch."),
+  ];
+  const send = async (key) => {
+    listsKey.busy = true; listsKey.msg = ""; again();
+    try { listsKey.msg = (await invoke("lists_key_set", { key })).join(" · "); } catch (e) { listsKey.msg = String(e); }
+    listsKey.saved = await invoke("lists_key_saved").catch(() => listsKey.saved);
+    listsKey.busy = false; again();
+  };
+  const row = el("div", "row");
+  if (listsKey.saved) {
+    const remove = el("button", "", listsKey.busy ? "Working…" : "Remove key");
+    remove.disabled = listsKey.busy;
+    remove.onclick = () => send("");
+    row.append(remove);
+  } else {
+    const input = el("input");
+    input.type = "password"; input.placeholder = "abuse.ch Auth-Key"; input.autocomplete = "off"; input.maxLength = 128;
+    input.setAttribute("aria-label", "abuse.ch Auth-Key");
+    input.disabled = listsKey.busy;
+    const save = el("button", "", listsKey.busy ? "Fetching lists (up to a few minutes)…" : "Save");
+    save.disabled = listsKey.busy;
+    save.onclick = () => { if (input.value.trim()) send(input.value); };
+    input.onkeydown = (e) => { if (e.key === "Enter") save.click(); };
+    row.append(input, save);
+  }
+  nodes.push(row);
+  if (listsKey.msg) nodes.push(el("p", "note", listsKey.msg));
+  return nodes;
+}
+
 function renderUpdates(body) {
   const st = updates.status;
   const nodes = appUpdateNodes(body);
@@ -1192,6 +1234,7 @@ function renderUpdates(body) {
         for (const l of dataRefresh.lines) ul.append(el("li", "", l));
         nodes.push(ul);
       }
+      nodes.push(...listsKeyNodes(body));
     } else nodes.push(el("p", "note", "This copy of airlock has no update kit: install it with scripts/install.sh (which adds the kit), or set AIRLOCK_SOURCE to an airlock source folder."));
     body.replaceChildren(...nodes);
     return;
@@ -1265,6 +1308,7 @@ function renderUpdates(body) {
     choice("auto", "Install them automatically (recommended)", "Checked once a day and installed in the background. airlock only tells you when it needs something from you, like a restart."),
     choice("ask", "Ask me first", "One notice per new version, with Update, Later or Skip. A skipped version is not offered again."),
     choice("off", "Don't check", "airlock never contacts update servers on its own, and the malware lists are not refreshed either. Use Check now whenever you like."));
+  nodes.push(...listsKeyNodes(body));
 
   if (updates.forge) {
     FORGE.hidden = false;
@@ -2195,12 +2239,12 @@ async function showAbout() {
   row(version, "Secure viewer", info.vm_dir);
   if (info.image_built) row(version, "Viewer built", new Date(info.image_built * 1000).toLocaleString());
   if (info.rules) { const [n, c] = info.rules.split(" "); row(protection, "Malware rules", `${Number(c).toLocaleString()} signatures (${n})`); }
-  row(protection, "Known malware", info.known ? `${info.known.count.toLocaleString()} fingerprints (MalwareBazaar, ${new Date(info.known.updated * 1000).toLocaleDateString()}), checked offline` : "list not downloaded yet: the next update check fetches it");
+  row(protection, "Known malware", info.known ? `${info.known.count.toLocaleString()} fingerprints (MalwareBazaar, ${info.known.updated ? new Date(info.known.updated * 1000).toLocaleDateString() : "newest only, the full list is still to come"}), checked offline` : "list not downloaded yet: it needs a free abuse.ch key (Updates panel)");
   const c = info.clamav;
   row(protection, "ClamAV", !c ? "not set up yet: the next update check fetches its database"
     : `database ${c.version ? c.version.toLocaleString() : "?"} (${c.date || "date unknown"})`
       + (c.state === "refused" ? ` · the last refresh was refused by ClamAV's server (busy); airlock keeps using this database and retries later` : c.checked ? ` · checked ${new Date(c.checked * 1000).toLocaleString()}` : ""));
-  row(protection, "Malware sites", info.urlhaus ? `${info.urlhaus.toLocaleString()} active addresses (URLhaus), links checked offline` : "list not downloaded yet");
+  row(protection, "Malware sites", info.urlhaus ? `${info.urlhaus.toLocaleString()} active addresses (URLhaus), links checked offline` : "list not downloaded yet: it needs a free abuse.ch key (Updates panel)");
   row(protection, "Isolation", "a fresh Firecracker microVM per document, no network, a spare user id, tripwire on any attack");
   row(readers, "VM kernel", info.kernel && info.kernel.replace(/^Linux version (\S+).*/, "Linux $1 (hardened)"));
   row(readers, "VM engine", info.firecracker);

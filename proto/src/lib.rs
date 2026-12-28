@@ -6,6 +6,8 @@
 //! fields. There are no strings, no variable-length encodings and no nesting.
 #![cfg_attr(not(test), no_std)]
 
+pub mod zip;
+
 /// vsock port the guest connects to on the host (CID 2).
 pub const FRAME_PORT: u32 = 5000;
 

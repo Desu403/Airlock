@@ -50,11 +50,7 @@ pub fn is_spreadsheet(doc: &[u8]) -> bool {
     if doc.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1]) {
         return !has(&utf16("WordDocument")) && (has(&utf16("Workbook")) || has(&utf16("Book")));
     }
-    if doc.starts_with(b"PK\x03\x04") {
-        let head = &doc[..doc.len().min(256)];
-        return (!has(b"word/") && has(b"xl/")) || head.windows(54).any(|w| w == b"mimetypeapplication/vnd.oasis.opendocument.spreadsheet");
-    }
-    false
+    matches!(airlock_proto::zip::office_kind(doc), Some("xlsx" | "ods"))
 }
 
 /// Whether the file's extension is an archive type (for the size limit,
@@ -69,9 +65,7 @@ pub fn is_archive_path(path: &std::path::Path) -> bool {
 pub fn is_archive(doc: &[u8]) -> bool {
     let at = |off: usize, m: &[u8]| doc.len() >= off + m.len() && &doc[off..off + m.len()] == m;
     if at(0, b"PK\x03\x04") || at(0, b"PK\x05\x06") {
-        let zip_head = &doc[..doc.len().min(4096)];
-        let has = |n: &[u8]| zip_head.windows(n.len()).any(|w| w == n);
-        return !(has(b"word/") || has(b"xl/") || has(b"ppt/") || has(b"mimetypeapplication/vnd.oasis."));
+        return airlock_proto::zip::office_kind(doc).is_none();
     }
     at(0, b"7z\xBC\xAF\x27\x1C") || at(0, b"Rar!\x1A\x07") || at(257, b"ustar") || at(0, &[0x1F, 0x8B]) || at(0, &[0xFD, b'7', b'z', b'X', b'Z', 0])
         || at(0, b"MSCF") || at(0x8001, b"CD001") || at(0x8801, b"CD001") || at(0x9001, b"CD001") || (at(0, b"BZh") && doc.len() > 4 && (b'1'..=b'9').contains(&doc[3]))
